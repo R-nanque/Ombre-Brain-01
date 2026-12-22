@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import codecs
+from collections.abc import Iterator
 import io
 import json
 import os
@@ -186,22 +187,39 @@ def validate_sqlite_bytes(db_bytes: bytes) -> None:
             pass
 
 
+def _iter_bucket_markdown(base: Path) -> Iterator[tuple[Path, str]]:
+    """List memory Markdown, excluding the Docker runtime tree in the vault."""
+    runtime_dirs = [base / "_app"]
+    configured_code_dir = os.environ.get("OMBRE_CODE_DIR")
+    if configured_code_dir:
+        code_dir = Path(configured_code_dir).resolve()
+        if code_dir != base and code_dir.is_relative_to(base):
+            runtime_dirs.append(code_dir)
+    for path in sorted(base.rglob("*.md")):
+        if any(path.is_relative_to(directory) for directory in runtime_dirs):
+            continue
+        if path.is_symlink():
+            raise BackupArchiveError(f"拒绝导出符号链接文件: {path}")
+        try:
+            resolved = path.resolve(strict=True)
+        except OSError as exc:
+            raise BackupArchiveError(f"无法解析记忆文件 {path}: {exc}") from exc
+        if not resolved.is_file() or not resolved.is_relative_to(base):
+            raise BackupArchiveError(f"拒绝导出指向记忆目录外的文件: {path}")
+        yield resolved, _normalize_member_path(f"buckets/{path.relative_to(base).as_posix()}")
+
+
 def _collect_markdown(buckets_dir: str) -> dict[str, bytes]:
     base = Path(buckets_dir).resolve()
     if not base.is_dir():
         raise BackupArchiveError(f"buckets_dir not found: {buckets_dir}")
 
     files: dict[str, bytes] = {}
-    for path in sorted(base.rglob("*.md")):
-        resolved = path.resolve()
-        if not resolved.is_file() or not resolved.is_relative_to(base):
-            raise BackupArchiveError(f"拒绝导出指向记忆目录外的文件: {path}")
-        relative = resolved.relative_to(base).as_posix()
-        arc_path = _normalize_member_path(f"buckets/{relative}")
+    for resolved, arc_path in _iter_bucket_markdown(base):
         try:
             files[arc_path] = resolved.read_bytes()
         except OSError as exc:
-            raise BackupArchiveError(f"无法读取记忆文件 {relative}: {exc}") from exc
+            raise BackupArchiveError(f"无法读取记忆文件 {arc_path}: {exc}") from exc
     return files
 
 
@@ -482,17 +500,7 @@ def build_export_archive_file(
             zipfile.ZIP_DEFLATED,
             allowZip64=True,
         ) as archive:
-            for path in sorted(base.rglob("*.md")):
-                if path.is_symlink():
-                    raise BackupArchiveError(f"拒绝导出符号链接文件: {path}")
-                try:
-                    resolved = path.resolve(strict=True)
-                except OSError as exc:
-                    raise BackupArchiveError(f"无法解析记忆文件 {path}: {exc}") from exc
-                if not resolved.is_file() or not resolved.is_relative_to(base):
-                    raise BackupArchiveError(f"拒绝导出指向记忆目录外的文件: {path}")
-                relative = path.relative_to(base).as_posix()
-                arc_path = _normalize_member_path(f"buckets/{relative}")
+            for resolved, arc_path in _iter_bucket_markdown(base):
                 record(
                     _stream_file_member(
                         archive,

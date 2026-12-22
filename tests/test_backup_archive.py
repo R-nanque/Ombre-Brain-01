@@ -71,6 +71,55 @@ def _rewrite_zip(payload, updates):
     return output.getvalue()
 
 
+def test_export_excludes_docker_runtime_markdown(tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    record = _write_bucket(vault)
+    runtime_dirs = [vault / "_app", vault / "custom-runtime"]
+    for runtime_dir in runtime_dirs:
+        docs = runtime_dir / "docs"
+        docs.mkdir(parents=True)
+        (docs / "INTERNALS.md").write_text("runtime documentation\n" * 10_000, encoding="utf-8")
+    monkeypatch.setenv("OMBRE_CODE_DIR", str(runtime_dirs[1]))
+    meta = {"exported_at": "now", "version": "test"}
+    expected = {"buckets/dynamic/general/" + record.name}
+
+    payload, _ = build_export_archive(str(vault), "", meta)
+    assert {name for name in read_backup_archive(payload)["files"] if name.endswith(".md")} == expected
+
+    archive_path, _ = build_export_archive_file(str(vault), "", meta)
+    try:
+        files = read_backup_archive(Path(archive_path).read_bytes())["files"]
+        assert {name for name in files if name.endswith(".md")} == expected
+    finally:
+        Path(archive_path).unlink()
+
+
+@pytest.mark.asyncio
+async def test_restore_ignores_docker_runtime_docs_in_verified_legacy_archive(tmp_path):
+    record = _write_bucket(tmp_path / "source")
+    files = {
+        "buckets/dynamic/general/" + record.name: record.read_bytes(),
+        "buckets/_app/docs/INTERNALS.md": b"runtime documentation\n" * 10_000,
+    }
+    manifest = archive_mod._build_manifest(files, created_at="now", version="test")
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, contents in files.items():
+            archive.writestr(name, contents)
+        archive.writestr(archive_mod.MANIFEST_NAME, json.dumps(manifest))
+
+    target = tmp_path / "restored"
+    config = _config(target)
+    engine = _engine(config)
+    migrate = MigrateEngine(config, BucketManager(config, embedding_engine=engine), engine)
+    result = await migrate.parse_zip(payload.getvalue())
+    assert result["ok"], result
+    await migrate.apply({})
+    restored = list(target.rglob("*.md"))
+    assert len(restored) == 1
+    assert frontmatter.load(restored[0])["id"] == "memory-1"
+
+
 def test_export_archive_has_verified_manifest_and_sqlite_snapshot(tmp_path):
     vault = tmp_path / "vault"
     bucket = _write_bucket(vault)

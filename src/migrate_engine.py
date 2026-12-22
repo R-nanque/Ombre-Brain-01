@@ -922,6 +922,10 @@ class MigrateEngine:
         for arc_path in sorted(names):
             if not arc_path.startswith("buckets/") or not arc_path.endswith(".md"):
                 continue
+            # Older Docker exports included the runtime's docs under the vault.
+            # The archive has already been validated; these are not records.
+            if arc_path.startswith("buckets/_app/"):
+                continue
             try:
                 content_limit = self._bucket_content_limit()
                 raw = self._read_member(
