@@ -9,6 +9,12 @@ Anamnesis 是当前部署使用的显示名称。源仓库、Dashboard 和环境
 3. 通过 Coolify 代理添加 HTTPS 域名，容器端口为 8000。外部 MCP 地址为 `https://<域名>/mcp`。这个 Compose 配置要求令牌鉴权，宿主机无需发布 8000。
 4. 配置 `OMBRE_TRUSTED_PROXY_CIDRS` 时，只加入直接连接应用的代理地址或专用网络，并确保代理覆盖它转发的协议头。在公网登录后核对 Cookie 带有 `Secure`、`HttpOnly`、`SameSite=Lax`。代理应保留 MCP 的 `Authorization`、`Mcp-Session-Id` 和流式响应。
 
+## 公网访问保护
+
+- 动态响应使用 `Cache-Control: private, no-store`。在 Cloudflare 或其他 CDN 上为该服务的动态路径保留绕过缓存策略，避免全站强制缓存规则覆盖响应头。只给公开静态资源配置缓存。
+- 使用 Tunnel 时，把服务入口指向内部代理并保留回源 TLS 校验。迁移验收时同时核对云防火墙、代理端口和旧域名，确认它们不会形成绕过入口。共享服务器上的其他服务逐项确认后再收紧端口。
+- 保留应用自身的登录限流和 MCP 令牌。边缘限流优先针对 `/auth/login`，先在候选域名核对登录和原客户端，再扩大规则范围。验证相同来源的超限登录被拒绝并返回 `429`，正常客户端仍可初始化和读取。MCP 接口保留兼容的 HTTP 鉴权响应，不启用要求浏览器交互的挑战。
+
 现有 Dockerfile 资源可以继续使用原启动方式。新建 Compose 应用会分配独立的 `/app/buckets` 卷，迁移前用临时入口验证。使用 OAuth 或混合模式的其他部署沿用它们原有的鉴权配置。
 
 ## 备份与迁移

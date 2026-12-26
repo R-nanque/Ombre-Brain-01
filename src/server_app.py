@@ -516,6 +516,11 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: dict) -> None:
             if message.get("type") == "http.response.start":
                 headers = list(message.get("headers", []))
+                path = scope.get("path", "")
+                if not path.startswith("/static/") and path != "/favicon.ico":
+                    # Dynamic responses can contain private data, including download and MCP results.
+                    headers = [(key, value) for key, value in headers if key.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"private, no-store"))
                 existing = {key.lower() for key, _value in headers}
                 headers.extend(
                     (key, value)

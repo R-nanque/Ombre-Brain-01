@@ -193,6 +193,7 @@ async def test_security_headers_apply_to_success_auth_failure_and_error(status):
     assert headers[b"x-frame-options"] == b"DENY"
     assert headers[b"x-content-type-options"] == b"nosniff"
     assert headers[b"referrer-policy"] == b"no-referrer"
+    assert headers[b"cache-control"] == b"private, no-store"
     assert headers[b"permissions-policy"] == (
         b"camera=(), geolocation=(), microphone=(), payment=(), usb=()"
     )
@@ -216,6 +217,27 @@ async def test_security_headers_do_not_duplicate_or_override_existing_policy():
         if key.lower() == b"referrer-policy"
     ]
     assert referrer_headers == [b"same-origin"]
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("/api/migrate/status", b"private, no-store"),
+        ("/mcp", b"private, no-store"),
+        ("/static", b"private, no-store"),
+        ("/static/app.js", b"public, max-age=300"),
+        ("/favicon.ico", b"public, max-age=300"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_public_assets_keep_their_cache_policy(path, expected):
+    middleware = SecurityHeadersMiddleware(
+        RecordingASGIApp(headers=[(b"Cache-Control", b"public, max-age=300")]),
+    )
+    sent = []
+    await middleware(http_scope(path), empty_receive, collect_into(sent))
+    start = next(message for message in sent if message["type"] == "http.response.start")
+    assert [value for key, value in start["headers"] if key.lower() == b"cache-control"] == [expected]
 
 
 @pytest.mark.parametrize(
